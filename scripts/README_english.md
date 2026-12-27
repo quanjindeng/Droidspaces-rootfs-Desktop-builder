@@ -8,13 +8,13 @@ This directory contains installers used while building the RootFS, maintenance t
 
 | File | Run in | Purpose |
 | --- | --- | --- |
-| `install-rootfs-tools.sh` | RootFS build environment | Installs the image's commands, desktop profiles, TUI provenance record, and selected audio configuration. |
+| `install-rootfs-tools.sh` | RootFS build environment | Installs the image's commands, desktop profiles, TUI provenance record, and selected audio/compositor configuration (including `/etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf` for all desktop images, `/etc/pipewire/pipewire.conf.d/zygone.conf` for `zygone-wayland` images, `zygone/mdk-touch-shim.c` for `gnome` + `zygone-wayland`, and Niri's `default-config.kdl` for both `anland-wayland` and `zygone-wayland`). |
 | `install-desktop.sh`, `desktops/*.sh` | RootFS build environment | Dispatches stable desktop profile slugs and owns package sets and desktop-specific environment variables. |
 | `configure-desktop.sh` | RootFS build environment | Writes desktop/backend configuration, invokes profile environment setup, and optionally installs the common auto-start service. |
-| `configure-chrome.sh` | RootFS build environment | Installs Chrome in all supported images, then configures hardware-acceleration flags and desktop launchers for Anland Wayland images. Dockerfiles call it only when `enable_chrome=true` (CLI `-C true`); with `false` the whole step is skipped and no Chrome file is produced. |
-| `start-desktop-session.sh` | Linux container | Starts the selected session from `/etc/droidspaces-desktop.conf`. |
+| `configure-chrome.sh` | RootFS build environment | Installs Chrome in all supported images, then configures the shared Wayland hardware-acceleration wrapper, `droidspaces-gbm`, and desktop launcher overrides for `anland-wayland` and `zygone-wayland` images. Dockerfiles call it only when `enable_chrome=true` (CLI `-C true`); with `false` the whole step is skipped and no Chrome file is produced. |
+| `start-desktop-session.sh` | Linux container | Starts the selected session from `/etc/droidspaces-desktop.conf`; under `zygone-wayland`, supports `kde`, `kde-mobile`, `gnome`, `niri`, `hyprland`, `mango`, and `denial`, waiting for `/run/zygone/wayland-0` and sourcing `/run/zygone/env`. |
 | `install-anland-desktop.sh` | RootFS build environment | Dispatches a desktop slug to KDE, GNOME, Niri, Hyprland, Mango, Denial, or Anland Next. |
-| `lib/anland-build.sh` | RootFS build host | Resolves the Anland package family, Release tag, and revision for native/QEMU builds. |
+| `lib/anland-build.sh` | RootFS build host | Resolves Anland and Zygone prebuilt package families, Release tags, and revisions for native/QEMU builds. |
 | `sync-tui.sh` | Development and build environment | Downloads and extracts the TUI archive from the `Gold-bug-tui` Release and checks manifests, digests, sizes, archive structure, and script syntax. |
 | `install-usb-manager.sh` | Linux container | Installs Droidspaces USB Manager, distribution dependencies, launchers, and user permissions. |
 | `systemd257.sh` | RootFS build environment | Installs a complete package-manager-owned systemd 257 family when required by an old Android kernel. |
@@ -23,10 +23,11 @@ This directory contains installers used while building the RootFS, maintenance t
 | `bashrc.sh` | Linux user shell | Adds Docker aliases, thermal helpers, and an SSH file-transfer helper. |
 | `start/desktop-session.service` | Linux container systemd | Starts the selected desktop session through one common entry point. |
 | `binfmt/*` | Linux container systemd/kernel | Checks and mounts `binfmt_misc` for QEMU cross-architecture execution. |
+| `zygone/mdk-touch-shim.c` | RootFS build environment (compiled for container runtime) | Source for the libei `LD_PRELOAD` shim used by GNOME 49/50 under `zygone-wayland` so `mutter-devkit` keeps touch, pointer, and keyboard bound simultaneously. |
 
-The build entry points run `sync-tui.sh` to fetch and extract `Gold-bug-tui.tar.gz`, then pass the extracted directory and `scripts/` as read-only BuildKit mounts to `install-rootfs-tools.sh`. The seven Anland entry points are retained, with shared functions installed under `/usr/local/lib/droidspaces/tui/`. KDE/KDE Mobile images include the PipeWire configuration; Anland Wayland images include the WirePlumber configuration.
+The build entry points run `sync-tui.sh` to fetch and extract `Gold-bug-tui.tar.gz`, then pass the extracted directory and `scripts/` as read-only BuildKit mounts to `install-rootfs-tools.sh`. The seven Anland entry points are retained, with shared functions installed under `/usr/local/lib/droidspaces/tui/`. All desktop images include the PipeWire portal workaround config (`/etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf`); `anland-wayland` and `zygone-wayland` images include the WirePlumber configuration (plus Niri's `default-config.kdl` on Niri images), and `zygone-wayland` images additionally install `/etc/pipewire/pipewire.conf.d/zygone.conf` (plus `/usr/local/share/droidspaces/zygone/mdk-touch-shim.c` on GNOME images, compiled to `/usr/local/lib/droidspaces/libmdk-touch-shim.so` during build).
 
-Images provide `droidspaces-tui`, `droidspaces-gpu`, `droidspaces-video.sh`, `install-mesa`, `install-hangover-wine`, `install-winefonts`, and the `install-anland-*` commands. Their features follow the release fetched during the build.
+Images provide `droidspaces-tui`, `droidspaces-zygone`, `droidspaces-gpu`, `droidspaces-video.sh`, `install-mesa`, `install-hangover-wine`, `install-winefonts`, `install-mission-center`, `install-zygone-compositor`, and the `install-anland-*` commands. Their features follow the release fetched during the build.
 
 ## Droidspaces TUI
 
@@ -50,15 +51,17 @@ The main menu provides the following entries. Enter a number or letter, then pre
 
 | Entry | Actions |
 | --- | --- |
-| `[1] Mesa + VA-API` | Install, update, or remove Mesa; select a previous version; configure OpenGL/Vulkan; manage video drivers. |
-| `[2] Anland` | View desktop component versions and install, update, or remove the matching Anland component. |
+| `[1] Mesa + VA-API` | Install, update, or remove Mesa; select a previous version; configure OpenGL/Vulkan and Zygone Mesa options; manage video drivers. |
+| `[2] Anland / Zygone` | Under `anland-wayland`, manage the matching Anland component; under `zygone-wayland`, open `droidspaces-zygone` live control and diagnostics. |
 | `[3] Hangover Wine` | Install, update, or remove Hangover Wine. |
 | `[4] Wine fonts` | Install, update, or remove the font bundle. |
+| `[5] Mission Center` | Install, update, or remove Mission Center (Debian 13, Ubuntu 25.10/26.04, Fedora 43/44/45, Arch Linux ARM). |
+| `B` | Switch display backend (`Anland Wayland ↔ Zygone Wayland`). |
 | `F` | Refresh component state and upstream versions. |
 | `C` | Clear the Hangover manifest cache or all downloaded files. |
 | `U` | Check for updates; update the TUI, managed installers, or everything. |
 
-The Anland entry follows `/etc/droidspaces-desktop.conf`. A `none` or unknown desktop opens the component selector. Older images without this configuration use installed components to identify the desktop. Removing patched Mesa, KWin, Mutter, or compositor packages restores distribution packages; Hangover Wine and Wine fonts remove their own content.
+The Anland / Zygone entry adapts to `DESKTOP` and `DISPLAY_BACKEND` in `/etc/droidspaces-desktop.conf`. Under `zygone-wayland`, it opens `droidspaces-zygone` (rootless `/run/zygone/control` live control, health diagnostics, config repair, and `Anland ↔ Zygone` switching) and skips Anland package version checks. A `none` or unknown desktop opens the component selector. Older images without this configuration use installed components to identify the desktop. Removing patched Mesa, KWin, Mutter, or compositor packages restores distribution packages; Hangover Wine and Wine fonts remove their own content.
 
 Component states include missing, up to date, update available, locally newer, unknown version, and installation-record drift. Upstream checks run in the background and show progress or specific errors. Expired cache entries refresh automatically; offline results include their check time. Installing, removing, or changing the download source refreshes the state.
 
@@ -149,11 +152,11 @@ Desktop names, target capabilities, and backend compatibility live in `lib/deskt
 3. Map its session command in `start-desktop-session.sh`; `install-desktop.sh` automatically discovers executable profiles for valid slugs.
 4. Add its display label to the `desktop` choice in both workflow entry files.
 
-Profiles that require patched Wayland packages must also map to a package family in `lib/anland-build.sh` through `anland_package_family`.
+Profiles that require prebuilt Wayland packages must also map to a package family in `lib/anland-build.sh` through `anland_package_family` or `zygone_package_family`.
 
 Dockerfiles configure desktop translation files: Fedora writes `%_install_langs all`, Debian/Ubuntu disable the dpkg locale `path-exclude`, and Arch removes `NoExtract`.
 
-KDE/KDE Mobile profiles install `xdg-desktop-portal` and `xdg-desktop-portal-kde`, plus `etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf` under `/etc/pipewire/client.conf.d/`. This configuration sets `rtportal.enabled = false`. See [xdg-desktop-portal #2110](https://github.com/flatpak/xdg-desktop-portal/issues/2110) and [#2139](https://github.com/flatpak/xdg-desktop-portal/pull/2139) for related issues.
+All desktop images install `etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf` under `/etc/pipewire/client.conf.d/` (and KDE/KDE Mobile profiles install `xdg-desktop-portal` and `xdg-desktop-portal-kde`). This configuration sets `rtportal.enabled = false` to prevent PipeWire clients from receiving `RLIMIT_RTTIME=0` and `SIGKILL` when RTKit is unavailable. See [xdg-desktop-portal #2110](https://github.com/flatpak/xdg-desktop-portal/issues/2110) and [#2139](https://github.com/flatpak/xdg-desktop-portal/pull/2139) for related issues.
 
 ## Anland KDE Installer
 
@@ -221,6 +224,15 @@ sudo install-anland-niri
 sudo install-anland-hyprland
 sudo install-anland-mango
 sudo install-anland-denial
+```
+
+For stock compositors not packaged in official distribution repositories under `zygone-wayland` (`niri` on Debian 13/Ubuntu 26, `hyprland` on Fedora 43/44/45, and `mango` and `denial` on all 6 distributions), `install-zygone-compositor` installs prebuilt stock packages from the matching `anland-<compositor>-packages` Release (`zygone-<compositor>-manifest`; under Zygone, `denial` launches nested via `/usr/bin/denial-zygone` with `--backend winit`):
+
+```bash
+sudo install-zygone-compositor niri --1
+sudo install-zygone-compositor hyprland --1
+sudo install-zygone-compositor mango --1
+sudo install-zygone-compositor denial --1
 ```
 
 ## USB Manager Installer

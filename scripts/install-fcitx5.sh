@@ -8,6 +8,7 @@ die() {
 
 install_packages() {
     chinese=$1
+    optional_qt6=false
     . "${ROOTFS_DIR:-}/etc/os-release"
     case "$ID" in
         debian|ubuntu)
@@ -16,8 +17,14 @@ install_packages() {
                 fcitx5-frontend-qt5 fcitx5-frontend-qt6
             ;;
         fedora)
-            set -- dnf install -y --setopt=install_weak_deps=False fcitx5 fcitx5-configtool \
-                fcitx5-gtk2 fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6
+            set -- dnf install -y --setopt=install_weak_deps=False fcitx5 \
+                fcitx5-gtk2 fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5
+            # Wayland compositors provide native text-input while Fedora's fcitx5-qt6
+            # rebuild catches up with an exact qt6-qtbase version requirement.
+            case "${DISPLAY_BACKEND:-}:${DESKTOP:-}" in
+                anland-wayland:*|zygone-wayland:*) optional_qt6=true ;;
+                *) set -- "$@" fcitx5-qt6 fcitx5-configtool ;;
+            esac
             ;;
         arch|archarm|archlinux)
             set -- pacman -S --noconfirm --needed fcitx5-im
@@ -28,6 +35,16 @@ install_packages() {
         set -- "$@" fcitx5-chinese-addons
     fi
     "$@"
+    if [ "$optional_qt6" = true ]; then
+        qt6_locked=$(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}' qt6-qtbase 2>/dev/null || true)
+        dnf install -y --setopt=install_weak_deps=False --best --skip-broken \
+            ${qt6_locked:+"$qt6_locked"} fcitx5-qt6 fcitx5-configtool
+        for package in fcitx5-qt6 fcitx5-configtool; do
+            if ! rpm -q --quiet "$package"; then
+                printf 'install-fcitx5: warning: skipped %s due to unresolved dependencies\n' "$package" >&2
+            fi
+        done
+    fi
 }
 
 append_config() {
@@ -103,7 +120,7 @@ configure_session() {
     touch "$environment"
     sed -Ei '/^# BEGIN droidspaces-fcitx5$/,/^# END droidspaces-fcitx5$/d
         /^(XMODIFIERS=@im=fcitx5|GTK_IM_MODULE=fcitx5|QT_IM_MODULE=fcitx5|SDL_IM_MODULE=fcitx5|GLFW_IM_MODULE=fcitx)$/d' "$environment"
-    if [ "$backend" = anland-wayland ]; then
+    if [ "$backend" = anland-wayland ] || [ "$backend" = zygone-wayland ]; then
         sed -i 's/^QT_QPA_PLATFORM=wayland$/QT_QPA_PLATFORM="wayland;xcb"/' "$environment"
     fi
     {
@@ -119,7 +136,7 @@ configure_session() {
 
     launch='/usr/bin/fcitx5 -d --replace'
     autostart_command=$launch
-    if [ "$backend" = anland-wayland ]; then
+    if [ "$backend" = anland-wayland ] || [ "$backend" = zygone-wayland ]; then
         # GTK uses these settings on X11 and prefers text-input on Wayland.
         touch "$home/.gtkrc-2.0"
         if ! grep -Eq '^[[:space:]]*gtk-im-module[[:space:]]*=' "$home/.gtkrc-2.0"; then
@@ -161,7 +178,7 @@ EOF
                 ;;
             niri)
                 defaults=/usr/local/share/droidspaces/niri/default-config.kdl
-                for template in /etc/niri/config.kdl /usr/share/doc/niri-anland/default-config.kdl; do
+                for template in /etc/niri/config.kdl /usr/share/doc/niri/default-config.kdl /usr/share/doc/niri-anland/default-config.kdl; do
                     if [ -s "$rootfs$template" ]; then
                         defaults=$template
                         break
@@ -172,7 +189,12 @@ EOF
                 ;;
             hyprland)
                 defaults=
-                for share in /usr/share/hypr /usr/lib64/hyprland-anland/share/hypr /usr/lib/hyprland-anland/share/hypr; do
+                if [ "$backend" = zygone-wayland ]; then
+                    hypr_shares="/usr/share/hypr /usr/lib64/zygone-hyprland/share/hypr /usr/lib/zygone-hyprland/share/hypr /usr/lib64/hyprland-anland/share/hypr /usr/lib/hyprland-anland/share/hypr"
+                else
+                    hypr_shares="/usr/share/hypr /usr/lib64/hyprland-anland/share/hypr /usr/lib/hyprland-anland/share/hypr /usr/lib64/zygone-hyprland/share/hypr /usr/lib/zygone-hyprland/share/hypr"
+                fi
+                for share in $hypr_shares; do
                     if [ -f "$config/hypr/hyprland.lua" ] || [ -f "$rootfs$share/hyprland.lua" ]; then
                         defaults=$share/hyprland.lua
                     elif [ -f "$config/hypr/hyprland.conf" ] || [ -f "$rootfs$share/hyprland.conf" ]; then
@@ -189,7 +211,29 @@ EOF
                 autostart_command=
                 ;;
             mango)
-                add_compositor_startup mango/config.conf /etc/mango-anland/config.conf "exec_once=$launch"
+                defaults=
+                if [ "$backend" = zygone-wayland ]; then
+                    for template in /etc/mango/config.conf /etc/mango-anland/config.conf; do
+                        if [ -s "$rootfs$template" ]; then
+                            defaults=$template
+                            break
+                        fi
+                    done
+                else
+                    for template in /etc/mango-anland/config.conf /etc/mango/config.conf; do
+                        if [ -s "$rootfs$template" ]; then
+                            defaults=$template
+                            break
+                        fi
+                    done
+                fi
+                if [ -n "$defaults" ]; then
+                    add_compositor_startup mango/config.conf "$defaults" "exec_once=$launch"
+                else
+                    install -d -m 0755 "$config/mango"
+                    touch "$config/mango/config.conf"
+                    append_config "$config/mango/config.conf" "exec_once=$launch"
+                fi
                 autostart_command=
                 ;;
             denial)
@@ -259,7 +303,7 @@ case "${1:-}" in
         ;;
     configure)
         [ "$#" -eq 5 ] || die 'usage: install-fcitx5 configure DESKTOP BACKEND USER CHINESE'
-        case "$3" in x11|anland-wayland) ;; *) die "unsupported display backend: $3" ;; esac
+        case "$3" in x11|anland-wayland|zygone-wayland) ;; *) die "unsupported display backend: $3" ;; esac
         configure_session "$2" "$3" "$4" "$5"
         ;;
     *) die 'expected install or configure' ;;

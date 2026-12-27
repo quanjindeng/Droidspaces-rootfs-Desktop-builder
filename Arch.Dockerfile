@@ -1,4 +1,48 @@
-FROM ogarcia/archlinux AS customizer
+FROM ogarcia/archlinux AS arch-base
+
+RUN sed -i '/^#ParallelDownloads/s/^#//' /etc/pacman.conf && \
+    sed -i '/NoExtract.*locale/d' /etc/pacman.conf && \
+    sed -i '/NoExtract.*i18n/d' /etc/pacman.conf && \
+    pacman -Sy --noconfirm archlinux-keyring glibc && \
+    pacman -Su --noconfirm
+
+# Arch Mesa 和 Hyprland Anland 的预编译包仍依赖 libdisplay-info.so.3。
+FROM arch-base AS libdisplay-info3
+ARG ENABLE_mesa_ARG
+ARG DESKTOP
+ARG DISPLAY_BACKEND
+
+RUN --mount=type=bind,source=scripts/arch/libdisplay-info3,target=/run/libdisplay-info3 <<'EOF_RUN'
+    set -eu
+    mkdir -p /packages
+    if [ "$ENABLE_mesa_ARG" != "true" ] && \
+       { [ "$DESKTOP" != "hyprland" ] || [ "$DISPLAY_BACKEND" != "anland-wayland" ]; }; then
+        exit 0
+    fi
+
+    pacman -S --noconfirm --needed base-devel meson ninja pkgconf hwdata curl ca-certificates
+    work_dir=$(mktemp -d)
+    cd "$work_dir"
+    install -m 644 /run/libdisplay-info3/PKGBUILD PKGBUILD
+    chown -R nobody:nobody "$work_dir"
+    runuser -u nobody -- env PKGEXT=.pkg.tar.zst makepkg --noconfirm
+
+    # 只将签名和公钥交给下一阶段，临时私钥随构建目录清理。
+    export GNUPGHOME="$work_dir/gnupg"
+    install -d -m 700 "$GNUPGHOME"
+    gpg --batch --pinentry-mode loopback --passphrase '' \
+        --quick-generate-key 'Droidspaces RootFS build' ed25519 sign 0
+    package=/packages/libdisplay-info3.pkg.tar.zst
+    install -m 644 ./*.pkg.tar.zst "$package"
+    gpg --batch --detach-sign "$package"
+    gpg --batch --export > /packages/signing-key.gpg
+    gpg --batch --export-ownertrust > /packages/signing-key.trust
+    gpgconf --kill gpg-agent
+    cd /
+    rm -rf "$work_dir"
+EOF_RUN
+
+FROM arch-base AS customizer
 
 #######################################################
 ARG DESKTOP
@@ -25,12 +69,7 @@ RUN --mount=type=bind,source=scripts,target=/run/droidspaces-scripts \
     --mount=type=bind,from=droidspaces-tui,target=/run/droidspaces-tui \
     bash /run/droidspaces-scripts/install-rootfs-tools.sh --tui-dir /run/droidspaces-tui
 
-RUN sed -i '/^#ParallelDownloads/s/^#//' /etc/pacman.conf && \
-    sed -i '/NoExtract.*locale/d' /etc/pacman.conf && \
-    sed -i '/NoExtract.*i18n/d' /etc/pacman.conf && \
-    pacman -Sy --noconfirm archlinux-keyring glibc && \
-    pacman -Su --noconfirm && \
-    pacman -S --noconfirm --needed \
+RUN pacman -S --noconfirm --needed \
     # 核心工具组件
     bash jq dialog util-linux coreutils diffutils file findutils grep sed gawk curl wget ca-certificates bash-completion dbus systemd pam fastfetch logrotate \
     # 用户请求的基础开发/编辑工具
@@ -61,13 +100,34 @@ RUN sed -i '/^#ParallelDownloads/s/^#//' /etc/pacman.conf && \
         docker docker-compose; \
     fi
 
-# 启用 Anland 时从固定滚动 GitHub Release 安装对应桌面的 ARM64 包。
+# 在 Anland 和 Mesa 安装前满足旧 ABI 依赖，构建公钥仅用于本次安装。
+RUN --mount=type=bind,from=libdisplay-info3,source=/packages,target=/run/arch-packages <<'EOF_RUN'
+    set -eu
+    package_dir=/run/arch-packages
+    package="$package_dir/libdisplay-info3.pkg.tar.zst"
+    if [ -f "$package" ] && ! pacman -T 'libdisplay-info.so=3-64' > /dev/null; then
+        keyring=$(mktemp -d)
+        trap 'rm -rf "$keyring"' EXIT
+        touch "$keyring/pubring.gpg"
+        gpg --homedir "$keyring" --batch --import "$package_dir/signing-key.gpg"
+        gpg --homedir "$keyring" --batch --import-ownertrust "$package_dir/signing-key.trust"
+        pacman --gpgdir "$keyring" -U --noconfirm "$package"
+    fi
+EOF_RUN
+
+# 启用 Wayland 预编译包时从固定滚动 GitHub Release 安装对应桌面的 ARM64 包。
 RUN if [ "$DISPLAY_BACKEND" = "anland-wayland" ]; then \
         echo "--> [enabled] Installing Anland $DESKTOP packages (${ANLAND_PACKAGE_REVISION})..." && \
         ANLAND_RELEASE_REPOSITORY="$ANLAND_RELEASE_REPOSITORY" \
         ANLAND_NIRI_RELEASE_REPOSITORY="$ANLAND_RELEASE_REPOSITORY" \
         /usr/local/sbin/install-anland-desktop "$DESKTOP" --1 && \
         echo "--> [enabled] Anland $DESKTOP support installed"; \
+    elif [ "$DISPLAY_BACKEND" = "zygone-wayland" ] && { [ "$DESKTOP" = "mango" ] || [ "$DESKTOP" = "denial" ]; }; then \
+        echo "--> [enabled] Installing Zygone $DESKTOP packages (${ANLAND_PACKAGE_REVISION})..." && \
+        ANLAND_RELEASE_REPOSITORY="$ANLAND_RELEASE_REPOSITORY" \
+        ZYGONE_RELEASE_REPOSITORY="$ANLAND_RELEASE_REPOSITORY" \
+        /usr/local/sbin/install-zygone-compositor "$DESKTOP" --1 && \
+        echo "--> [enabled] Zygone $DESKTOP support installed"; \
     fi
 
 # 配置 Locale 与 SSH
@@ -114,10 +174,15 @@ RUN if [ "$PulseAudio" = "socket" ]; then \
         echo "PULSE_SERVER=tcp:127.0.0.1:4713" >> /etc/environment; \
     fi
 
-RUN if [ "$ENABLE_mesa_ARG" = "true" ] && [ "$DISPLAY_BACKEND" = "anland-wayland" ]; then \
-        echo 'MESA_LOADER_DRIVER_OVERRIDE=kgsl' >> /etc/environment; \
-        echo 'GALLIUM_DRIVER=kgsl' >> /etc/environment; \
-        echo 'FD_FORCE_KGSL=1' >> /etc/environment; \
+RUN if [ "$ENABLE_mesa_ARG" = "true" ]; then \
+        if [ "$DISPLAY_BACKEND" = "anland-wayland" ]; then \
+            echo 'MESA_LOADER_DRIVER_OVERRIDE=kgsl' >> /etc/environment; \
+            echo 'GALLIUM_DRIVER=kgsl' >> /etc/environment; \
+            echo 'FD_FORCE_KGSL=1' >> /etc/environment; \
+        elif [ "$DISPLAY_BACKEND" = "zygone-wayland" ]; then \
+            echo 'MESA_LOADER_DRIVER_OVERRIDE=kgsl' >> /etc/environment; \
+            echo 'FD_FORCE_KGSL=1' >> /etc/environment; \
+        fi; \
     fi
 
 # 配置桌面会话与可选输入法
@@ -125,7 +190,7 @@ COPY scripts/start/ /tmp/droidspaces-start/
 RUN <<'EOF_RUN'
     set -e
 
-    if [ "$ENABLE_mesa_ARG" = "true" ] && [ "$DISPLAY_BACKEND" != "anland-wayland" ] ; then
+    if [ "$ENABLE_mesa_ARG" = "true" ] && [ "$DISPLAY_BACKEND" = "x11" ] ; then
         cat <<'EOF' >> /etc/environment
 MESA_LOADER_DRIVER_OVERRIDE=kgsl
 TU_DEBUG=noconform
@@ -148,6 +213,13 @@ RUN if [ "$ENABLE_chrome_ARG" = "true" ]; then \
         /usr/local/sbin/configure-chrome "$DESKTOP" "$DISPLAY_BACKEND"; \
     else \
         echo "--> [跳过] 未启用 Google Chrome"; \
+    fi
+
+# 为桌面镜像默认安装 Mission Center（容器与移动端 SoC 适配版，pacman 托管）
+RUN if [ "$DESKTOP" != "none" ]; then \
+        /usr/local/sbin/install-mission-center --1 --user "${USERNAME}"; \
+    else \
+        echo "--> [跳过] 无桌面镜像不默认安装 Mission Center"; \
     fi
 
 # 修复容器内的 DHCP 网络服务配置

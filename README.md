@@ -12,7 +12,7 @@
 
 ## 项目内容
 
-- 八种发行版构建目标，支持 X11 与 Anland Wayland（依桌面和发行版而定）。
+- 八种发行版构建目标，支持 X11、Anland Wayland 与 Zygone Wayland（依桌面和发行版而定）。
 - 可选中文环境、Fcitx5、Google Chrome、Snapdragon GPU 支持、音频转发、开发工具和 Docker。
 - RootFS 自动发布到 GitHub Releases；容器内提供桌面会话、USB 管理和 `dstui` 维护菜单。
 - TUI 与维护安装器在构建时从 `Gold-bug-tui` Release 获取并校验。
@@ -22,13 +22,13 @@
 - [文档目录与桌面截图](docs/zh/README.md)
 - [从 Actions 构建并导入 Droidspaces](docs/zh/快速开始.md)
 - [发行版兼容性与构建选项](docs/zh/构建选项.md)
-- [桌面启动与 Anland Wayland 配置](docs/zh/桌面与Anland.md)
+- [桌面启动与 Wayland（Anland / Zygone）配置](docs/zh/桌面与Anland.md)
 - [TUI、USB、固件与本地构建](docs/zh/进阶使用.md)
 - [脚本维护说明](scripts/README.md)
 
 ## 支持范围
 
-构建目标：`Debian-13`、`Ubuntu-24`、`Ubuntu-25`、`Ubuntu-26`、`Fedora-43`、`Fedora-44`、`Fedora-45`、`Arch`。GNOME、Niri、Hyprland、Mango 和 Denial 支持 Debian 13、Ubuntu 26、Fedora 43/44/45 与 Arch Linux ARM。桌面及显示后端的完整兼容矩阵见[构建选项](docs/zh/构建选项.md)。
+构建目标：`Debian-13`、`Ubuntu-24`、`Ubuntu-25`、`Ubuntu-26`、`Fedora-43`、`Fedora-44`、`Fedora-45`、`Arch`。GNOME、Niri、Hyprland、Mango 和 Denial 支持 Debian 13、Ubuntu 26、Fedora 43/44/45 与 Arch Linux ARM，上述 6 个发行版均支持 `zygone-wayland`（Denial 通过 `--backend winit` 嵌套运行，仅 `Anland Next` 为 Anland 专属）。桌面及显示后端的完整兼容矩阵见[构建选项](docs/zh/构建选项.md)。
 
 ## 致谢
 
@@ -36,6 +36,7 @@
 - [mesa-for-android-container](https://github.com/lfdevs/mesa-for-android-container)：提供 Snapdragon GPU 驱动支持。
 - [droidspaces-media-decode](https://github.com/Re-s/droidspaces-media-decode)：提供 Android MediaCodec 容器硬件解码支持。
 - [Anland](https://github.com/superturtlee/anland)：提供 Wayland 显示后端及相关工作。
+- [Zygone](https://github.com/ravindu644/zygone)：为容器内的 Wayland 桌面提供 Android 端显示和触控支持。
 - [Droidspaces USB Manager](https://github.com/Yizhou147/Droidspaces-USB-Manager)：提供 USB 存储和 ADB 设备管理工具。
 
 ---

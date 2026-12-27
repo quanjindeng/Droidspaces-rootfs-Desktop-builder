@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_target:
-        description: 选择要构建的发行版
+        description: 选择要构建的发行版（all-wayland 按后端和桌面筛选，排除 Fedora 43，x11 使用 Anland）
         required: true
         type: choice
         default: Debian-13
@@ -50,13 +50,14 @@ on:
         type: boolean
         default: true
       display_backend:
-        description: 显示后端（Fedora 45 与 Arch 的 KDE、KDE mobile/GNOME/Anland Next/Niri/Hyprland/Mango/Denial 固定使用 Anland Wayland）
+        description: 显示后端（仅支持 Wayland 时，X11 自动切换到 Anland。Zygone 不支持 Anland Next）
         required: true
         type: choice
         default: anland-wayland
         options:
           - x11
           - anland-wayland
+          - zygone-wayland
       PulseAudio:
         description: PulseAudio 音频转发
         required: true

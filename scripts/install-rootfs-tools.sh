@@ -57,10 +57,30 @@ main() {
     TUI_DIR="$(cd -- "$TUI_DIR" && pwd -P)"
     for name in droidspaces-tui.sh droidspaces-gpu.sh droidspaces-video.sh \
         install-anland-{kde,gnome,next,niri,hyprland,mango,denial}.sh \
-        install-{mesa,hangover-wine,winefonts}.sh Gold-bug-tui-manifest Gold-bug-tui-files \
+        install-{mesa,hangover-wine,winefonts,mission-center}.sh Gold-bug-tui-manifest Gold-bug-tui-files \
         lib/anland-common.sh lib/anland-archive-common.sh lib/anland-compositor-common.sh; do
         [[ -f "$TUI_DIR/$name" && ! -L "$TUI_DIR/$name" ]] || die "missing regular TUI file: $name"
     done
+    local has_zygone_tool=false
+    if awk -F '\t' '$5 == "droidspaces-zygone.sh" { found = 1 } END { exit !found }' "$TUI_DIR/Gold-bug-tui-files"; then
+        [[ -f "$TUI_DIR/droidspaces-zygone.sh" && ! -L "$TUI_DIR/droidspaces-zygone.sh" ]] || \
+            die 'missing regular TUI file declared in manifest: droidspaces-zygone.sh'
+        has_zygone_tool=true
+    elif [[ -e "$TUI_DIR/droidspaces-zygone.sh" || -L "$TUI_DIR/droidspaces-zygone.sh" ]]; then
+        [[ -f "$TUI_DIR/droidspaces-zygone.sh" && ! -L "$TUI_DIR/droidspaces-zygone.sh" ]] || \
+            die 'invalid TUI file: droidspaces-zygone.sh'
+        has_zygone_tool=true
+    fi
+    local has_zygone_compositor_installer=false
+    if awk -F '\t' '$5 == "install-zygone-compositor.sh" { found = 1 } END { exit !found }' "$TUI_DIR/Gold-bug-tui-files"; then
+        [[ -f "$TUI_DIR/install-zygone-compositor.sh" && ! -L "$TUI_DIR/install-zygone-compositor.sh" ]] || \
+            die 'missing regular TUI file declared in manifest: install-zygone-compositor.sh'
+        has_zygone_compositor_installer=true
+    elif [[ -e "$TUI_DIR/install-zygone-compositor.sh" || -L "$TUI_DIR/install-zygone-compositor.sh" ]]; then
+        [[ -f "$TUI_DIR/install-zygone-compositor.sh" && ! -L "$TUI_DIR/install-zygone-compositor.sh" ]] || \
+            die 'invalid TUI file: install-zygone-compositor.sh'
+        has_zygone_compositor_installer=true
+    fi
     [[ -d "$TUI_DIR/lib" && ! -L "$TUI_DIR/lib" ]] || die 'TUI lib/ must be a regular directory'
     shopt -s nullglob
     libraries=("$TUI_DIR"/lib/*.sh)
@@ -103,12 +123,18 @@ main() {
         done
         install_file install-anland-desktop.sh /usr/local/sbin/install-anland-desktop
     fi
-    for name in mesa hangover-wine winefonts; do
+    for name in mesa hangover-wine winefonts mission-center; do
         install_tui_file "install-$name.sh" "/usr/local/sbin/install-$name"
     done
     install_tui_file droidspaces-tui.sh /usr/local/bin/droidspaces-tui
     install_tui_file droidspaces-gpu.sh /usr/local/bin/droidspaces-gpu
     install_tui_file droidspaces-video.sh /usr/local/bin/droidspaces-video.sh
+    if [[ "$has_zygone_tool" == true ]]; then
+        install_tui_file droidspaces-zygone.sh /usr/local/bin/droidspaces-zygone
+    fi
+    if [[ "$has_zygone_compositor_installer" == true ]]; then
+        install_tui_file install-zygone-compositor.sh /usr/local/sbin/install-zygone-compositor
+    fi
     install_tui_file Gold-bug-tui-manifest /usr/local/share/droidspaces-tui/Gold-bug-tui-manifest 0644
     install_tui_file Gold-bug-tui-files /usr/local/share/droidspaces-tui/Gold-bug-tui-files 0644
     for name in install-desktop install-fcitx5 configure-desktop configure-chrome; do
@@ -121,16 +147,24 @@ main() {
     ln -sfn -- droidspaces-tui "$DEST_ROOT/usr/local/bin/dstui"
     ln -sfn -- droidspaces-tui "$DEST_ROOT/usr/local/bin/ds-tui"
 
-    if [[ "$DESKTOP_NAME" == kde || "$DESKTOP_NAME" == kde-mobile ]]; then
+    if [[ "$DESKTOP_NAME" != none ]]; then
         install_file etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf \
             /etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf 0644
     fi
-    if [[ "$BACKEND" == anland-wayland ]]; then
+    if [[ "$BACKEND" == anland-wayland || "$BACKEND" == zygone-wayland ]]; then
         install_file etc/wireplumber/wireplumber.conf.d/Anland-Audio.conf \
             /etc/wireplumber/wireplumber.conf.d/Anland-Audio.conf 0644
         if [[ "$DESKTOP_NAME" == niri ]]; then
             install_file etc/niri/default-config.kdl \
                 /usr/local/share/droidspaces/niri/default-config.kdl 0644
+        fi
+    fi
+    if [[ "$BACKEND" == zygone-wayland ]]; then
+        install_file etc/pipewire/pipewire.conf.d/zygone.conf \
+            /etc/pipewire/pipewire.conf.d/zygone.conf 0644
+        if [[ "$DESKTOP_NAME" == gnome ]]; then
+            install_file zygone/mdk-touch-shim.c \
+                /usr/local/share/droidspaces/zygone/mdk-touch-shim.c 0644
         fi
     fi
 }

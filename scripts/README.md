@@ -8,13 +8,13 @@
 
 | 文件 | 运行位置 | 作用 |
 | --- | --- | --- |
-| `install-rootfs-tools.sh` | RootFS 构建环境 | 统一安装镜像内的命令、桌面 profile、TUI 来源记录及所选音频配置。 |
+| `install-rootfs-tools.sh` | RootFS 构建环境 | 统一安装镜像内的命令、桌面 profile、TUI 来源记录及所选音频/合成器配置（含所有桌面镜像的 `/etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf`、`zygone-wayland` 镜像的 `/etc/pipewire/pipewire.conf.d/zygone.conf`、`gnome` + `zygone-wayland` 的 `zygone/mdk-touch-shim.c`，以及 `anland-wayland`/`zygone-wayland` 下 Niri 的默认 `default-config.kdl`）。 |
 | `install-desktop.sh`、`desktops/*.sh` | RootFS 构建环境 | 按稳定 slug 分发桌面 profile，并维护软件包集合和桌面专属环境变量。 |
 | `configure-desktop.sh` | RootFS 构建环境 | 写入桌面/显示后端配置，调用 profile 环境配置并按需安装统一自启动服务。 |
-| `configure-chrome.sh` | RootFS 构建环境 | 在所有支持 Chrome 的镜像中安装 Chrome；Anland Wayland 镜像额外配置硬件加速启动参数和桌面入口。仅在 `enable_chrome=true`（命令行 `-C true`）时由 Dockerfile 调用，设为 `false` 时整个脚本跳过，产物不含任何 Chrome 文件。 |
-| `start-desktop-session.sh` | Linux 容器 | 根据 `/etc/droidspaces-desktop.conf` 启动实际桌面会话。 |
+| `configure-chrome.sh` | RootFS 构建环境 | 在所有支持 Chrome 的镜像中安装 Chrome；Wayland 后端（`anland-wayland` 与 `zygone-wayland`）镜像共用硬件加速启动包装器、`droidspaces-gbm` 和桌面入口覆写。仅在 `enable_chrome=true`（命令行 `-C true`）时由 Dockerfile 调用，设为 `false` 时整个脚本跳过，产物不含任何 Chrome 文件。 |
+| `start-desktop-session.sh` | Linux 容器 | 根据 `/etc/droidspaces-desktop.conf` 启动实际桌面会话；`zygone-wayland` 后端支持 `kde`、`kde-mobile`、`gnome`、`niri`、`hyprland`、`mango`、`denial`，并自动等待 `/run/zygone/wayland-0` 就绪及加载 `/run/zygone/env`。 |
 | `install-anland-desktop.sh` | RootFS 构建环境 | 根据桌面 slug 分发到 KDE、GNOME、Niri、Hyprland、Mango、Denial 或 Anland Next 安装器。 |
-| `lib/anland-build.sh` | RootFS 构建宿主 | 为 native/QEMU 构建统一解析 Anland 包族、Release tag 和 revision。 |
+| `lib/anland-build.sh` | RootFS 构建宿主 | 为 native/QEMU 构建统一解析 Anland 与 Zygone 预编译包族、Release tag 和 revision。 |
 | `sync-tui.sh` | 开发与构建环境 | 从 `Gold-bug-tui` Release 下载并解压 TUI 压缩包，校验清单、摘要、大小、归档结构和脚本语法。 |
 | `install-usb-manager.sh` | Linux 容器 | 安装 Droidspaces USB Manager、发行版依赖、菜单入口和用户权限。 |
 | `systemd257.sh` | RootFS 构建环境 | 在需要时安装由包管理器管控的 systemd 257 完整包族，供旧 Android 内核使用。 |
@@ -23,10 +23,11 @@
 | `bashrc.sh` | Linux 用户 shell | 提供 Docker 快捷命令、温度查看和 SSH 文件传输等辅助函数。 |
 | `start/desktop-session.service` | Linux 容器的 systemd | 通过统一入口自动启动所选桌面会话。 |
 | `binfmt/*` | Linux 容器的 systemd/内核 | 检查并挂载 `binfmt_misc`，为 QEMU 跨架构执行做准备。 |
+| `zygone/mdk-touch-shim.c` | RootFS 构建环境（编译后供容器运行） | GNOME 49/50 + `zygone-wayland` 下的 libei `LD_PRELOAD` 垫片源码，拦截 `mutter-devkit` 解绑触控能力，使其同时保持触控、指针与键盘输入。 |
 
-构建入口先运行 `sync-tui.sh` 获取并解压 `Gold-bug-tui.tar.gz`，再将解压目录和 `scripts/` 作为 BuildKit 只读挂载交给 `install-rootfs-tools.sh` 安装。七个 Anland 入口分别保留，共享函数安装到 `/usr/local/lib/droidspaces/tui/`。KDE/KDE Mobile 镜像安装 PipeWire 配置；Anland Wayland 镜像安装 WirePlumber 配置。
+构建入口先运行 `sync-tui.sh` 获取并解压 `Gold-bug-tui.tar.gz`，再将解压目录和 `scripts/` 作为 BuildKit 只读挂载交给 `install-rootfs-tools.sh` 安装。七个 Anland 入口分别保留，共享函数安装到 `/usr/local/lib/droidspaces/tui/`。所有桌面镜像均安装 PipeWire 实时权限规避配置（`/etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf`）；`anland-wayland` 与 `zygone-wayland` 镜像安装 WirePlumber 配置（Niri 镜像同时安装默认 `default-config.kdl`），其中 `zygone-wayland` 镜像额外安装 `/etc/pipewire/pipewire.conf.d/zygone.conf`，GNOME 镜像还会安装 `/usr/local/share/droidspaces/zygone/mdk-touch-shim.c` 供构建阶段编译为 `/usr/local/lib/droidspaces/libmdk-touch-shim.so`。
 
-镜像内提供 `droidspaces-tui`、`droidspaces-gpu`、`droidspaces-video.sh`，以及 `install-mesa`、`install-hangover-wine`、`install-winefonts` 和各 `install-anland-*` 命令。TUI 与安装器的功能随构建时获取的发布版本提供。
+镜像内提供 `droidspaces-tui`、`droidspaces-zygone`、`droidspaces-gpu`、`droidspaces-video.sh`，以及 `install-mesa`、`install-hangover-wine`、`install-winefonts`、`install-mission-center`、`install-zygone-compositor` 和各 `install-anland-*` 命令。TUI 与安装器的功能随构建时获取的发布版本提供。
 
 ## Droidspaces TUI
 
@@ -50,15 +51,17 @@ bash .build/tui/droidspaces-tui.sh
 
 | 入口 | 操作 |
 | --- | --- |
-| `[1] Mesa + VA-API` | 安装、更新和卸载 Mesa，选择历史版本，配置 OpenGL/Vulkan，管理视频驱动。 |
-| `[2] Anland` | 查看桌面组件版本，安装、更新或卸载匹配的 Anland 组件。 |
+| `[1] Mesa + VA-API` | 安装、更新和卸载 Mesa，选择历史版本，配置 OpenGL/Vulkan 与 Zygone Mesa 兼容选项，管理视频驱动。 |
+| `[2] Anland / Zygone` | `anland-wayland` 下维护匹配的 Anland 组件；`zygone-wayland` 下进入 `droidspaces-zygone` 实时控制与体检界面。 |
 | `[3] Hangover Wine` | 安装、更新或卸载 Hangover Wine。 |
 | `[4] Wine 字体` | 安装、更新或卸载字体包。 |
+| `[5] Mission Center` | 安装、更新或卸载 Mission Center 系统监控器（Debian 13、Ubuntu 25.10/26.04、Fedora 43/44/45、Arch Linux ARM）。 |
+| `B` | 切换显示模式（`Anland Wayland ↔ Zygone Wayland` 双向切换）。 |
 | `F` | 刷新组件状态和上游版本。 |
 | `C` | 清理 Hangover 清单缓存或全部下载缓存。 |
 | `U` | 检查更新，更新 TUI、受管安装脚本或全部内容。 |
 
-Anland 入口按 `/etc/droidspaces-desktop.conf` 显示对应桌面组件；`none` 或未知桌面进入组件选择页。旧镜像缺少配置时，按已安装的组件识别桌面。卸载 Mesa、KWin、Mutter 或 compositor 补丁时恢复发行版软件包；Hangover Wine 和 Wine 字体移除各自内容。
+Anland / Zygone 入口按 `/etc/droidspaces-desktop.conf` 中的 `DESKTOP` 与 `DISPLAY_BACKEND` 自动适配：`zygone-wayland` 镜像直接进入 `droidspaces-zygone`（支持 `/run/zygone/control` 免 root 实时控制、运行状态体检、一键修复配置与 `Anland ↔ Zygone` 双向模式切换），并跳过 Anland 组件版本查询；`none` 或未知桌面进入组件选择页。旧镜像缺少配置时，按已安装的组件识别桌面。卸载 Mesa、KWin、Mutter 或 compositor 补丁时恢复发行版软件包；Hangover Wine 和 Wine 字体移除各自内容。
 
 组件状态包括未安装、已是最新、可更新、本地较新、版本未知和安装记录漂移。上游查询在后台运行，显示查询进度或具体错误。过期缓存自动刷新；断网时显示历史结果及检查时间。安装、卸载或切换下载源后自动刷新状态。
 
@@ -149,11 +152,11 @@ sudo install-mesa --3  # CNB
 3. 在 `start-desktop-session.sh` 添加会话命令；`install-desktop.sh` 会自动发现合法 slug 对应的可执行 profile。
 4. 在中英文工作流入口的 `desktop` 下拉中加入显示名称。
 
-依赖 patched Wayland 包的 profile 还需在 `lib/anland-build.sh` 的 `anland_package_family` 中登记包族。
+依赖预编译 Wayland 包的 profile 还需在 `lib/anland-build.sh` 的 `anland_package_family` 或 `zygone_package_family` 中登记包族。
 
 桌面翻译文件由 Dockerfile 统一配置：Fedora 写入 `%_install_langs all`，Debian/Ubuntu 取消 dpkg 的 locale `path-exclude`，Arch 移除 `NoExtract`。
 
-KDE/KDE Mobile profile 安装 `xdg-desktop-portal`、`xdg-desktop-portal-kde`，并将 `etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf` 安装到 `/etc/pipewire/client.conf.d/`。该配置设置 `rtportal.enabled = false`。相关问题见 [xdg-desktop-portal #2110](https://github.com/flatpak/xdg-desktop-portal/issues/2110) 和 [#2139](https://github.com/flatpak/xdg-desktop-portal/pull/2139)。
+所有桌面镜像均会将 `etc/pipewire/client.conf.d/90-droidspaces-portal-rt-workaround.conf` 安装到 `/etc/pipewire/client.conf.d/`，设置 `rtportal.enabled = false`（KDE/KDE Mobile profile 同时安装 `xdg-desktop-portal` 与 `xdg-desktop-portal-kde`），避免容器内缺少 RTKit 时 PipeWire 客户端因 `RLIMIT_RTTIME=0` 被内核终止。相关问题见 [xdg-desktop-portal #2110](https://github.com/flatpak/xdg-desktop-portal/issues/2110) 和 [#2139](https://github.com/flatpak/xdg-desktop-portal/pull/2139)。
 
 ## Anland KDE 安装器
 
@@ -221,6 +224,15 @@ sudo install-anland-niri
 sudo install-anland-hyprland
 sudo install-anland-mango
 sudo install-anland-denial
+```
+
+对于 `zygone-wayland` 下发行版官方源未收录的原版合成器（Debian 13 / Ubuntu 26 的 `niri`、Fedora 43/44/45 的 `hyprland`，以及全部 6 个发行版的 `mango` 与 `denial`），可通过 `install-zygone-compositor` 从对应的 `anland-<compositor>-packages` Release（`zygone-<compositor>-manifest` 清单）安装原版预编译包（`denial` 在 Zygone 下通过 `/usr/bin/denial-zygone` 以 `--backend winit` 嵌套运行）：
+
+```bash
+sudo install-zygone-compositor niri --1
+sudo install-zygone-compositor hyprland --1
+sudo install-zygone-compositor mango --1
+sudo install-zygone-compositor denial --1
 ```
 
 ## USB Manager 安装器

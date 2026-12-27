@@ -188,10 +188,13 @@ jobs:
           EXTRA_DESKTOPS_NORMALIZED="$(trim_value "${EXTRA_DESKTOPS_INPUT//$'\xef\xbc\x8c'/,}")"
 
           if [ "$PUBLISH_ALL_WAYLAND" = "true" ]; then
-            add_desktop "all-wayland"
+            [ "$TARGET" = "all-wayland" ] || fail \
+              "完整 Wayland 桌面矩阵必须使用 all-wayland 构建目标。" \
+              "The full Wayland desktop matrix requires the all-wayland target."
+            DESKTOPS=(kde kde-mobile gnome anland-next niri hyprland mango denial)
             if [ -n "$EXTRA_DESKTOPS_NORMALIZED" ]; then
-              message "已选择 all-wayland 构建目标，额外的桌面参数“$EXTRA_DESKTOPS_INPUT”会被忽略。" \
-                "all-wayland target selected; the extra desktops value \"$EXTRA_DESKTOPS_INPUT\" is ignored."
+              message "已选择全部 Wayland 桌面，额外的桌面参数“$EXTRA_DESKTOPS_INPUT”会被忽略。" \
+                "All Wayland desktops selected; the extra desktops value \"$EXTRA_DESKTOPS_INPUT\" is ignored."
             fi
           else
             PRIMARY_INPUT="$(trim_value "$DESKTOP_INPUT")"
@@ -224,16 +227,31 @@ jobs:
           # columns: template, desktop, display_backend, autostart, pulseaudio
           emit() { printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$MATRIX_FILE"; }
 
+          NORMALIZED_BACKEND="$(display_backend_normalize "$DISPLAY_BACKEND_INPUT")" || {
+            fail "无效的显示后端：$DISPLAY_BACKEND_INPUT" \
+              "Invalid display backend: $DISPLAY_BACKEND_INPUT"
+          }
+          case "$TARGET" in
+            all) mapfile -t candidates < <(known_targets) ;;
+            all-wayland)
+              if [ "$NORMALIZED_BACKEND" = "x11" ]; then
+                NORMALIZED_BACKEND="anland-wayland"
+              fi
+              mapfile -t candidates < <(wayland_build_candidates "$NORMALIZED_BACKEND")
+              ;;
+          esac
+
           for DESKTOP in "${DESKTOPS[@]}"; do
+            DISPLAY_BACKEND="$NORMALIZED_BACKEND"
             if [ "$DESKTOP" = "none" ]; then
+              [ "$TARGET" != "all-wayland" ] || fail \
+                "all-wayland 需要选择一个桌面环境。" \
+                "all-wayland requires a desktop profile."
+              if [ "$DISPLAY_BACKEND" = "zygone-wayland" ]; then
+                fail "桌面为 none 时不支持 zygone-wayland 显示后端。" \
+                  "'none' desktop does not support the zygone-wayland display backend."
+              fi
               DISPLAY_BACKEND="x11"
-            elif [ "$DESKTOP" = "all-wayland" ]; then
-              DISPLAY_BACKEND="anland-wayland"
-            else
-              DISPLAY_BACKEND="$(display_backend_normalize "$DISPLAY_BACKEND_INPUT")" || {
-                fail "无效的显示后端：$DISPLAY_BACKEND_INPUT" \
-                  "Invalid display backend: $DISPLAY_BACKEND_INPUT"
-              }
             fi
             DESKTOP_AUTOSTART="$DESKTOP_AUTOSTART_INPUT"
 
@@ -257,11 +275,13 @@ jobs:
               esac
             fi
 
-            case "$TARGET:$DESKTOP" in
-              Fedora-45:kde|Arch:kde|*:kde-mobile|*:gnome|*:anland-next|*:niri|*:hyprland|*:mango|*:denial)
-                DISPLAY_BACKEND="anland-wayland"
-                ;;
-            esac
+            if [ "$DISPLAY_BACKEND" = "x11" ]; then
+              case "$TARGET:$DESKTOP" in
+                Fedora-45:kde|Arch:kde|*:kde-mobile|*:gnome|*:anland-next|*:niri|*:hyprland|*:mango|*:denial)
+                  DISPLAY_BACKEND="anland-wayland"
+                  ;;
+              esac
+            fi
 
             if [ "$DESKTOP" = "none" ] && [ "$DESKTOP_AUTOSTART" = "true" ]; then
               message "桌面环境为 none：自动关闭桌面开机自启动。" \
@@ -270,47 +290,34 @@ jobs:
             fi
 
             PULSE_AUDIO="$PULSEAUDIO_INPUT"
-            if [ "$DISPLAY_BACKEND" = "anland-wayland" ]; then
+            if [ "$DISPLAY_BACKEND" = "anland-wayland" ] || [ "$DISPLAY_BACKEND" = "zygone-wayland" ]; then
               PULSE_AUDIO="none"
             fi
 
-            if [ "$DESKTOP" = "all-wayland" ]; then
-              [ "$TARGET" = "all-wayland" ] || fail \
-                "完整 Wayland 桌面矩阵必须使用 all-wayland 构建目标。" \
-                "The full Wayland desktop matrix requires the all-wayland target."
-              while IFS= read -r wd; do
-                while IFS= read -r candidate; do
-                  emit "$candidate" "$wd" "anland-wayland" "$DESKTOP_AUTOSTART" "none"
-                done < <(desktop_wayland_targets_json "$wd" | jq -r '.[]')
-              done < <(printf '%s\n' kde kde-mobile gnome anland-next niri hyprland mango denial)
-            else
-              case "$TARGET" in
-                all)
-                  while IFS= read -r candidate; do
-                    if desktop_backend_supported "$candidate" "$DESKTOP" "$DISPLAY_BACKEND"; then
-                      emit "$candidate" "$DESKTOP" "$DISPLAY_BACKEND" "$DESKTOP_AUTOSTART" "$PULSE_AUDIO"
-                    fi
-                  done < <(known_targets)
-                  ;;
-                all-wayland)
-                  [ "$DESKTOP" != "none" ] || fail \
-                    "all-wayland 需要选择一个桌面环境。" \
-                    "all-wayland requires a desktop profile."
-                  while IFS= read -r candidate; do
-                    emit "$candidate" "$DESKTOP" "anland-wayland" "$DESKTOP_AUTOSTART" "none"
-                  done < <(desktop_wayland_targets_json "$DESKTOP" | jq -r '.[]')
-                  ;;
-                *)
-                  target_is_known "$TARGET" || fail \
-                    "未知的构建目标：$TARGET" \
-                    "Unknown build target: $TARGET"
-                  desktop_backend_supported "$TARGET" "$DESKTOP" "$DISPLAY_BACKEND" || fail \
-                    "不支持的发行版、桌面和显示后端组合：$TARGET/$DESKTOP/$DISPLAY_BACKEND" \
-                    "Unsupported target/profile/backend: $TARGET/$DESKTOP/$DISPLAY_BACKEND"
-                  emit "$TARGET" "$DESKTOP" "$DISPLAY_BACKEND" "$DESKTOP_AUTOSTART" "$PULSE_AUDIO"
-                  ;;
-              esac
-            fi
+            case "$TARGET" in
+              all|all-wayland)
+                matched=false
+                for candidate in "${candidates[@]}"; do
+                  if desktop_backend_supported "$candidate" "$DESKTOP" "$DISPLAY_BACKEND"; then
+                    emit "$candidate" "$DESKTOP" "$DISPLAY_BACKEND" "$DESKTOP_AUTOSTART" "$PULSE_AUDIO"
+                    matched=true
+                  fi
+                done
+                if [ "$matched" = false ]; then
+                  message "跳过 $DESKTOP：没有发行版支持该桌面与 $DISPLAY_BACKEND 的组合。" \
+                    "Skipping $DESKTOP: no distribution supports $DISPLAY_BACKEND for this desktop."
+                fi
+                ;;
+              *)
+                target_is_known "$TARGET" || fail \
+                  "未知的构建目标：$TARGET" \
+                  "Unknown build target: $TARGET"
+                desktop_backend_supported "$TARGET" "$DESKTOP" "$DISPLAY_BACKEND" || fail \
+                  "不支持的发行版、桌面和显示后端组合：$TARGET/$DESKTOP/$DISPLAY_BACKEND" \
+                  "Unsupported target/profile/backend: $TARGET/$DESKTOP/$DISPLAY_BACKEND"
+                emit "$TARGET" "$DESKTOP" "$DISPLAY_BACKEND" "$DESKTOP_AUTOSTART" "$PULSE_AUDIO"
+                ;;
+            esac
           done
 
           # remove duplicate rows (e.g. several desktops downgraded to none by systemd257)
@@ -426,8 +433,9 @@ jobs:
       - name: ${{ inputs.ui_language == 'zh' && '上传构建产物' || 'Upload build artifacts' }}
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.template }}-${{ matrix.desktop }}-${{ inputs.asset_variant }}-rootfs
+          name: ${{ matrix.template }}-${{ matrix.desktop }}-${{ matrix.display_backend }}-${{ inputs.asset_variant }}-rootfs
           path: "*.tar.xz"
+          if-no-files-found: error
           retention-days: 1
 
   # --------------------------------------------------------
@@ -451,11 +459,19 @@ jobs:
         with:
           pattern: "*-rootfs"
           merge-multiple: true
+          path: release_assets
 
-      - name: ${{ inputs.ui_language == 'zh' && '整理发布文件' || 'Organize release files' }}
+      - name: ${{ inputs.ui_language == 'zh' && '核对构建产物数量' || 'Check archive count' }}
+        env:
+          BUILD_MATRIX: ${{ needs.setup.outputs.matrix }}
         run: |
-          mkdir -p release_assets
-          mv *.tar.xz release_assets/
+          shopt -s nullglob
+          archives=(release_assets/*.tar.xz)
+          expected="$(jq -er 'length' <<< "$BUILD_MATRIX")"
+          if (( expected == 0 || ${#archives[@]} != expected )); then
+            echo "::error::Expected $expected RootFS archives, found ${#archives[@]}"
+            exit 1
+          fi
 
       - name: ${{ inputs.ui_language == 'zh' && '生成发布说明' || 'Prepare Release notes' }}
         env:
@@ -496,7 +512,7 @@ jobs:
           - **显示后端**：$DISPLAY_BACKEND
           - Wayland 软件包仓库：$WAYLAND_PACKAGE_REPOSITORY
           - PulseAudio 音频转发：$PULSE_AUDIO
-          - Anland 音频说明：Wayland 模式使用 Anland 应用内置音频，无需 PulseAudio
+          - Wayland 音频说明：Anland Wayland 使用 Anland 应用内置音频，Zygone 通过 PipeWire pipe-tunnel 输出至 \`/run/zygone/speaker\`，两者均无需 PulseAudio
           - 移除 Ubuntu Snap：$ENABLE_NOSNAP
           - systemd 257 旧内核兼容：$ENABLE_SYSTEMD257
           - 安装 Google Chrome：$ENABLE_CHROME
@@ -523,7 +539,7 @@ jobs:
           - **Display backend**: $DISPLAY_BACKEND
           - Wayland package repository: $WAYLAND_PACKAGE_REPOSITORY
           - PulseAudio Audio Forwarding: $PULSE_AUDIO
-          - Anland audio note: Wayland mode uses the built-in Anland app audio, so PulseAudio is not needed
+          - Wayland audio note: Anland Wayland uses built-in Anland app audio and Zygone routes audio via PipeWire pipe-tunnel to \`/run/zygone/speaker\`; neither requires PulseAudio
           - nosnap: $ENABLE_NOSNAP
           - systemd 257 old-kernel compatibility: $ENABLE_SYSTEMD257
           - Google Chrome: $ENABLE_CHROME
@@ -538,20 +554,99 @@ jobs:
           EOF
           fi
 
-      - name: ${{ inputs.ui_language == 'zh' && '创建草稿 Release 并上传文件' || 'Stage draft Release and upload assets' }}
+      - name: ${{ inputs.ui_language == 'zh' && '补传并校验草稿 Release 附件' || 'Resume and verify draft Release uploads' }}
         id: stage-release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.setup.outputs.build_id }}
-          target_commitish: ${{ github.sha }}
-          name: ${{ inputs.ui_language == 'zh' && format('Droidspaces 根文件系统 {0}', needs.setup.outputs.build_id) || format('Droidspaces RootFS {0}', needs.setup.outputs.build_id) }}
-          files: "release_assets/*"
-          body_path: release-notes.md
-
-          draft: true
-          prerelease: false
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.setup.outputs.build_id }}
+          RELEASE_TITLE: ${{ inputs.ui_language == 'zh' && format('Droidspaces 根文件系统 {0}', needs.setup.outputs.build_id) || format('Droidspaces RootFS {0}', needs.setup.outputs.build_id) }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          releases="repos/$GITHUB_REPOSITORY/releases"
+
+          read_pages() {
+            local delay pages
+            for delay in 0 5 10; do
+              sleep "$delay"
+              if pages="$(gh api --paginate --slurp "$1?per_page=100" | jq -ce 'add // []')"; then
+                printf '%s\n' "$pages"
+                return
+              fi
+            done
+            return 1
+          }
+
+          matches="$(read_pages "$releases" | jq -c --arg tag "$RELEASE_TAG" 'map(select(.tag_name == $tag))')"
+          if [[ "$matches" == '[]' ]]; then
+            draft="$(gh api "$releases" --method POST -f tag_name="$RELEASE_TAG" \
+              -f target_commitish="$GITHUB_SHA" -f name="$RELEASE_TITLE" \
+              -F body=@release-notes.md -F draft=true)"
+          else
+            draft="$(jq -ce 'if length == 1 then .[0] else error("Ambiguous release tag") end' <<< "$matches")"
+          fi
+          release_id="$(jq -er --arg sha "$GITHUB_SHA" --arg title "$RELEASE_TITLE" '
+            if .draft and .target_commitish == $sha and .name == $title then .id
+            else error("Refusing to modify a published or unrelated release") end
+          ' <<< "$draft")"
+
+          # 每个压缩包只计算一次摘要，重试时复用。
+          expected="$(
+            for path in release_assets/*.tar.xz; do
+              [[ -s "$path" ]] || exit 1
+              digest="$(sha256sum "$path")"
+              size="$(stat -c %s "$path")"
+              jq -cn --arg name "${path##*/}" --argjson size "$size" --arg digest "sha256:${digest%% *}" \
+                '{name:$name, size:$size, digest:$digest}'
+            done | jq -sce 'INDEX(.name)'
+          )"
+
+          upload_one() {
+            local name="$1" stale_id="$2"
+            if [[ "$stale_id" != 0 ]]; then
+              gh api --method DELETE "$releases/assets/$stale_id" || return 1
+            fi
+            echo "Uploading $name"
+            timeout 20m gh release upload "$RELEASE_TAG" "release_assets/$name" --repo "$GITHUB_REPOSITORY"
+          }
+
+          # 初次上传后最多重试五次。即使连接中断，也先回读附件清单再决定是否补传。
+          for delay in 0 5 10 20 40 80 verify; do
+            if [[ "$delay" != verify ]]; then sleep "$delay"; fi
+            pending="$(read_pages "$releases/$release_id/assets" | jq -r --argjson expected "$expected" '
+              INDEX(.name) as $remote
+              | if ($remote | keys) - ($expected | keys) != [] then error("Unexpected draft assets") else . end
+              | $expected[] as $file
+              | $remote[$file.name] as $asset
+              | if $asset == null then [$file.name, 0]
+                elif $asset.state == "starter" then [$file.name, $asset.id]
+                elif $asset.state != "uploaded" or ($asset.digest | not) then error("Cannot verify " + $file.name)
+                elif $asset.size == $file.size and $asset.digest == $file.digest then empty
+                else [$file.name, $asset.id] end
+              | @tsv
+            ')"
+            if [[ -z "$pending" ]]; then
+              echo "All RootFS archives verified for $RELEASE_TAG"
+              echo "id=$release_id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "$delay" == verify ]]; then
+              echo "::error::RootFS uploads still incomplete after 5 retries"
+              cut -f1 <<< "$pending"
+              exit 1
+            fi
+
+            active=0
+            while IFS=$'\t' read -r name stale_id; do
+              if (( active == 2 )); then
+                wait -n || true
+              else
+                ((++active))
+              fi
+              (upload_one "$name" "$stale_id" || echo "::warning::Upload unconfirmed for $name") &
+            done <<< "$pending"
+            wait
+          done
 
       - name: ${{ inputs.ui_language == 'zh' && '发布已验证的 Release' || 'Publish staged Release' }}
         env:
